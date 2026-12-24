@@ -1,0 +1,108 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mc: "1.21.11"
+            java: "21"
+            gradle: "9.2.1"
+            plugin: "id 'net.fabricmc.fabric-loom-remap' version '1.14-SNAPSHOT'"
+            mappings: "mappings loom.officialMojangMappings()"
+            loader: "modImplementation 'net.fabricmc:fabric-loader:0.18.1'"
+          - mc: "26.3"
+            java: "25"
+            gradle: "9.7.1"
+            plugin: "id 'net.fabricmc.fabric-loom' version '1.18-SNAPSHOT'"
+            mappings: ""
+            loader: "implementation 'net.fabricmc:fabric-loader:0.19.3'"
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+      - name: Create files
+        env:
+          MC: ${{ matrix.mc }}
+          JV: ${{ matrix.java }}
+          PLUGIN: ${{ matrix.plugin }}
+          MAPPINGS: ${{ matrix.mappings }}
+          LOADER: ${{ matrix.loader }}
+        run: |
+          mkdir -p src/main/java/com/autosprint/mixin src/main/resources
+          cat > settings.gradle <<EOF
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'autosprint-$MC'
+          EOF
+          cat > build.gradle <<EOF
+          plugins {
+              $PLUGIN
+          }
+          version = '1.0.0'
+          dependencies {
+              minecraft 'com.mojang:minecraft:$MC'
+              $MAPPINGS
+              $LOADER
+          }
+          tasks.withType(JavaCompile).configureEach {
+              options.release = $JV
+          }
+          EOF
+          cat > src/main/resources/fabric.mod.json <<EOF
+          {
+            "schemaVersion": 1,
+            "id": "autosprint",
+            "version": "1.0.0",
+            "name": "AutoSprint",
+            "environment": "client",
+            "mixins": ["autosprint.mixins.json"],
+            "depends": { "fabricloader": ">=0.18.1", "minecraft": "$MC" }
+          }
+          EOF
+          cat > src/main/resources/autosprint.mixins.json <<EOF
+          {
+            "required": true,
+            "package": "com.autosprint.mixin",
+            "compatibilityLevel": "JAVA_$JV",
+            "client": ["KeyboardInputMixin"],
+            "injectors": { "defaultRequire": 1 }
+          }
+          EOF
+          cat > src/main/java/com/autosprint/mixin/KeyboardInputMixin.java <<'EOF'
+          package com.autosprint.mixin;
+
+          import net.minecraft.client.player.ClientInput;
+          import net.minecraft.client.player.KeyboardInput;
+          import net.minecraft.world.entity.player.Input;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          @Mixin(KeyboardInput.class)
+          public abstract class KeyboardInputMixin extends ClientInput {
+              @Inject(method = "tick", at = @At("TAIL"))
+              private void autosprintForward(CallbackInfo ci) {
+                  Input k = this.keyPresses;
+                  if (k.forward() && !k.sprint()) {
+                      this.keyPresses = new Input(k.forward(), k.backward(), k.left(), k.right(), k.jump(), k.shift(), true);
+                  }
+              }
+          }
+          EOF
+      - run: gradle build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autosprint-${{ matrix.mc }}
+          path: build/libs/*.jar
